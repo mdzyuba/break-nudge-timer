@@ -8,6 +8,10 @@ final class BreakScheduler: ObservableObject {
     /// A break currently on screen.
     struct ActiveBreak: Equatable {
         let kind: BreakKind
+        /// Monotonic time the break started; rest from before it is not credited.
+        let startedAt: Double
+        /// Fixed when the break starts, so changing the setting mid-break does not strand it.
+        let style: BreakStyle
         let total: Double
         var remaining: Double
     }
@@ -21,8 +25,14 @@ final class BreakScheduler: ObservableObject {
     private var timer: Timer?
     private var lastTick = SystemState.monotonic
     private var awayStart: Double?
+    /// Screen locked or Mac asleep. Only this counts as resting during a small-reminder break;
+    /// leaving the keyboard without locking does not (display sleep alone does not either).
+    private var screenLocked = false
+    private var systemAsleep = false
+    private var restStart: Double?
     private var notifiedForCycle = false
     private var overlay: OverlayController?
+    private var reminder: ReminderController?
     private var observers: [NSObjectProtocol] = []
 
     /// Below this many idle seconds the user counts as actively working.
@@ -30,6 +40,7 @@ final class BreakScheduler: ObservableObject {
 
     init() {
         overlay = OverlayController(scheduler: self)
+        reminder = ReminderController(scheduler: self)
         let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
@@ -44,13 +55,14 @@ final class BreakScheduler: ObservableObject {
 
     /// The break that will fire next and the active seconds until it does.
     var next: (kind: BreakKind, seconds: Double) {
-        let micro = Prefs.interval(.micro) - microActive
         let normal = Prefs.interval(.normal) - normalActive
+        guard Prefs.isMicroEnabled else { return (.normal, max(0, normal)) }
+        let micro = Prefs.interval(.micro) - microActive
         return normal <= micro ? (.normal, max(0, normal)) : (.micro, max(0, micro))
     }
 
     var menuTitle: String {
-        if current != nil { return "Break" }
+        if let b = current { return "Break " + Self.format(b.remaining) }
         if isPaused { return "Paused" }
         return Self.format(next.seconds)
     }
@@ -68,7 +80,16 @@ final class BreakScheduler: ObservableObject {
         let dt = min(max(0, now - lastTick), 5)
         lastTick = now
 
+        // Lock notifications can be missed, and fast user switching posts none, so also ask the session itself.
+        let lockedNow = SystemState.isSessionLockedOrInactive()
+        if lockedNow != screenLocked {
+            screenLocked = lockedNow
+            updateResting()
+        }
+
         if var b = current {
+            // Small-reminder breaks are paid down by locked or asleep time, credited in `updateResting`.
+            guard b.style == .overlay else { return }
             b.remaining -= dt
             if b.remaining <= 0 { finishBreak(completed: true) } else { current = b }
             return
@@ -81,7 +102,14 @@ final class BreakScheduler: ObservableObject {
         if idle >= max(Prefs.duration(.micro), 120) { microActive = 0 }
         guard idle < activeThreshold else { return }
 
-        microActive += dt
+        // With micro breaks turned off, keep their counter at zero so re-enabling them does not fire one at once.
+        if Prefs.isMicroEnabled {
+            microActive += dt
+        } else if microActive != 0 {
+            microActive = 0
+            // Re-arm the heads-up that micro used, unless the long break's own heads-up is already due.
+            if Prefs.interval(.normal) - normalActive > 30 { notifiedForCycle = false }
+        }
         normalActive += dt
 
         let upcoming = next
@@ -92,7 +120,7 @@ final class BreakScheduler: ObservableObject {
         // If both are due, only the long break shows.
         if normalActive >= Prefs.interval(.normal) {
             breakDue(.normal)
-        } else if microActive >= Prefs.interval(.micro) {
+        } else if Prefs.isMicroEnabled, microActive >= Prefs.interval(.micro) {
             breakDue(.micro)
         }
     }
@@ -115,15 +143,27 @@ final class BreakScheduler: ObservableObject {
     func startBreak(_ kind: BreakKind) {
         guard current == nil else { return }
         let d = Prefs.duration(kind)
-        current = ActiveBreak(kind: kind, total: d, remaining: d)
-        overlay?.show()
+        let style = Prefs.style
+        current = ActiveBreak(kind: kind, startedAt: SystemState.monotonic, style: style, total: d, remaining: d)
+        switch style {
+        case .overlay: overlay?.show()
+        // The app's own small card, not a system notification: it needs no permission, so it never falls back.
+        case .notification: reminder?.show()
+        }
+    }
+
+    /// Takes the break off screen, whichever way it was shown.
+    private func dismissBreak() {
+        overlay?.hide()
+        reminder?.hide()
+        NotificationService.shared.clearPreBreak()
     }
 
     /// Ends the current break. `completed` is false when the user skipped or escaped it.
     func finishBreak(completed: Bool) {
         guard let b = current else { return }
         current = nil
-        overlay?.hide()
+        dismissBreak()
         reset(after: b.kind)
         if completed, Prefs.soundName != "None" { NSSound(named: NSSound.Name(Prefs.soundName))?.play() }
     }
@@ -132,7 +172,7 @@ final class BreakScheduler: ObservableObject {
     func postpone() {
         guard let b = current else { return }
         current = nil
-        overlay?.hide()
+        dismissBreak()
         let back = max(0, Prefs.interval(b.kind) - 5 * 60)
         if b.kind == .normal { normalActive = back } else { microActive = back }
         notifiedForCycle = false
@@ -182,6 +222,39 @@ final class BreakScheduler: ObservableObject {
         }
         observers.append(dnc.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main, using: away))
         observers.append(dnc.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main, using: back))
+
+        // Lock and sleep state for small-reminder breaks. `tick()` also polls the session lock state.
+        let resting: [(NotificationCenter, Notification.Name, (BreakScheduler) -> Void)] = [
+            (dnc, .init("com.apple.screenIsLocked"), { $0.screenLocked = true }),
+            (dnc, .init("com.apple.screenIsUnlocked"), { $0.screenLocked = false }),
+            (ws, NSWorkspace.willSleepNotification, { $0.systemAsleep = true }),
+            (ws, NSWorkspace.didWakeNotification, { $0.systemAsleep = false }),
+        ]
+        for (center, name, change) in resting {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    change(self)
+                    self.updateResting()
+                }
+            })
+        }
+    }
+
+    /// Starts timing a rest when the screen locks or the Mac sleeps; when both are over, credits that
+    /// time to a small-reminder break, which ends once it has been paid down in full.
+    private func updateResting() {
+        let resting = screenLocked || systemAsleep
+        if resting {
+            if restStart == nil { restStart = SystemState.monotonic }
+            return
+        }
+        guard let start = restStart else { return }
+        restStart = nil
+        lastTick = SystemState.monotonic
+        guard var b = current, b.style == .notification else { return }
+        b.remaining -= SystemState.monotonic - max(start, b.startedAt)
+        if b.remaining <= 0 { finishBreak(completed: true) } else { current = b }
     }
 
     private func wentAway() {

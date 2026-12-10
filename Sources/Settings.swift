@@ -7,8 +7,18 @@ enum BreakKind: String {
     var title: String { self == .micro ? "Micro Break" : "Long Break" }
 }
 
+/// How a break is presented: a dimmed full-screen overlay, or a small top-right card plus a red menu-bar icon.
+/// The raw value `notification` is kept so existing settings still load.
+enum BreakStyle: String, CaseIterable {
+    case overlay, notification
+
+    var title: String { self == .overlay ? "Dim the screen" : "Small reminder + red menu-bar icon" }
+}
+
 /// Central list of UserDefaults keys and their default values, shared by `@AppStorage` and the scheduler.
 enum Prefs {
+    static let microEnabled = "microEnabled"
+    static let breakStyle = "breakStyle"
     static let microInterval = "microIntervalMinutes"
     static let microDuration = "microDurationSeconds"
     static let microMessage = "microMessage"
@@ -27,6 +37,7 @@ enum Prefs {
 
     static func register() {
         UserDefaults.standard.register(defaults: [
+            microEnabled: true, breakStyle: BreakStyle.overlay.rawValue,
             microInterval: 20, microDuration: 20,
             microMessage: "Look at something 20 feet away and blink slowly.",
             normalInterval: 60, normalDuration: 5,
@@ -51,4 +62,6 @@ enum Prefs {
     static func bool(_ key: String) -> Bool { d.bool(forKey: key) }
     static var idleReset: Double { Double(max(1, d.integer(forKey: idleResetMinutes))) * 60 }
     static var soundName: String { d.string(forKey: sound) ?? "None" }
+    static var isMicroEnabled: Bool { d.bool(forKey: microEnabled) }
+    static var style: BreakStyle { BreakStyle(rawValue: d.string(forKey: breakStyle) ?? "") ?? .overlay }
 }

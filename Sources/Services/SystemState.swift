@@ -7,6 +7,14 @@ enum SystemState {
     /// Monotonic seconds that keep counting during sleep and ignore wall-clock changes.
     static var monotonic: Double { Double(clock_gettime_nsec_np(CLOCK_MONOTONIC)) / 1_000_000_000 }
 
+    /// True when this login session is locked, or is not on screen (fast user switching to another user).
+    static func isSessionLockedOrInactive() -> Bool {
+        guard let info = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        let locked = (info["CGSSessionScreenIsLocked"] as? Bool) ?? false
+        let onConsole = (info[kCGSessionOnConsoleKey as String] as? Bool) ?? true
+        return locked || !onConsole
+    }
+
     /// Seconds since the last keyboard/mouse event. Uses CGEventSource (no permission needed), IOKit as fallback.
     static func idleSeconds() -> Double {
         if let anyInput = CGEventType(rawValue: ~0) {

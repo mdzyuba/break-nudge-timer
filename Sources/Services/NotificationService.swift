@@ -1,6 +1,6 @@
 import UserNotifications
 
-/// Wraps UNUserNotificationCenter: permission request and the 30-second pre-break heads-up.
+/// Wraps UNUserNotificationCenter: permission request, and the 30-second pre-break heads-up.
 final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationService()
     private let center = UNUserNotificationCenter.current()
@@ -10,7 +10,7 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
-    /// Reports whether banners are allowed; when denied the app silently falls back to the overlay only.
+    /// Reports whether banners are allowed. When denied, only the pre-break heads-up is lost; breaks still show.
     func isAuthorized(_ completion: @escaping (Bool) -> Void) {
         center.getNotificationSettings { settings in
             let ok = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
@@ -24,6 +24,12 @@ final class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         content.body = "Wrap up what you're doing — time to rest your eyes soon."
         let request = UNNotificationRequest(identifier: "prebreak", content: content, trigger: nil)
         center.add(request) { _ in }
+    }
+
+    /// Removes the heads-up from Notification Center once its break is over.
+    func clearPreBreak() {
+        center.removePendingNotificationRequests(withIdentifiers: ["prebreak"])
+        center.removeDeliveredNotifications(withIdentifiers: ["prebreak"])
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
