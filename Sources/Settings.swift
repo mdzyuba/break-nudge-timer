@@ -32,6 +32,7 @@ enum Prefs {
     static let idleResetMinutes = "idleResetMinutes"
     static let doNotDisturb = "doNotDisturb"
     static let preBreakNotice = "preBreakNotice"
+    static let showCountdown = "showCountdown"
 
     static let sounds = ["None", "Glass", "Ping", "Hero", "Purr", "Submarine", "Tink"]
 
@@ -44,6 +45,7 @@ enum Prefs {
             normalMessage: "Stand up, stretch, and give your eyes a real rest.",
             allowSkip: true, allowPostpone: true, strictMode: false,
             sound: "Glass", idleResetMinutes: 5, doNotDisturb: true, preBreakNotice: true,
+            showCountdown: true,
         ])
     }
 

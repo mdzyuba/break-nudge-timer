@@ -19,6 +19,7 @@ struct SettingsView: View {
     @AppStorage(Prefs.idleResetMinutes) private var idleReset = 5
     @AppStorage(Prefs.doNotDisturb) private var doNotDisturb = true
     @AppStorage(Prefs.preBreakNotice) private var preBreakNotice = true
+    @AppStorage(Prefs.showCountdown) private var showCountdown = true
 
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var loginError: String?
@@ -71,6 +72,7 @@ struct SettingsView: View {
                         }
                     }
                 }
+                Toggle("Show countdown in the menu bar (turn off to save space)", isOn: $showCountdown)
                 Toggle("Launch at login", isOn: $launchAtLogin)
                     .onChange(of: launchAtLogin) { _, on in setLaunchAtLogin(on) }
                 if let loginError {

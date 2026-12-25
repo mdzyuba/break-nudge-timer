@@ -36,7 +36,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         scheduler = BreakScheduler()
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        statusItem.button?.imagePosition = .imageLeading
         statusItem.button?.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
         let menu = NSMenu()
         menu.delegate = self
@@ -53,6 +52,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refresh()
     }
 
+    /// Opening the app again while it runs shows Settings, so it stays reachable when macOS hides the
+    /// status item for lack of room (e.g. behind the notch).
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showSettings()
+        return false
+    }
+
     // MARK: Status item
 
     private func refresh() {
@@ -63,7 +69,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             button.image = NSImage(systemSymbolName: scheduler.isPaused ? "pause.circle" : "cup.and.saucer",
                                    accessibilityDescription: "BreakNudgeTimer")
         }
-        button.title = " " + scheduler.menuTitle
+        // Icon only takes about half the width, so it is less likely to be hidden on a crowded or notched menu bar.
+        let showCountdown = Prefs.bool(Prefs.showCountdown)
+        button.imagePosition = showCountdown ? .imageLeading : .imageOnly
+        button.title = showCountdown ? " " + scheduler.menuTitle : ""
         statusLine?.title = statusText
     }
 
